@@ -1,11 +1,11 @@
 import SwiftUI
 
 struct MLModelListView: View {
-    @EnvironmentObject var appModel: AppModel
+    @Environment(AppModel.self) private var appModel
     @State private var selection: HandPoseMLModel?
     
     private var mlModels: [HandPoseMLModel] {
-        Array(appModel.availableHandPoseMLModels)
+        Array(appModel.availableMLModels)
     }
 
     var body: some View {

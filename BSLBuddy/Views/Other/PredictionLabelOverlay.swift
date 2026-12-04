@@ -1,25 +1,22 @@
 import SwiftUI
 
 struct PredictionLabelOverlay: View {
-    var label: String
-    var confidence: String
-    
+    let prediction: HandPosePrediction
+
     @ScaledMetric private var size: CGFloat = 80
 
     var body: some View {
-        if label.isEmpty {
-            EmptyView()
-        } else {
+        if !prediction.label.isEmpty {
             RoundedRectangle(cornerRadius: 10.0, style: .continuous)
                 .fill(Color.translucentBlack)
                 .frame(width: size, height: size)
                 .padding()
                 .overlay {
                     VStack {
-                        Text(label)
-                        Text(confidence)
+                        Text(prediction.label.capitalized)
+                        Text(prediction.confidence, format: .percent.precision(.fractionLength(0)))
                     }
-                    .foregroundColor(.white)
+                    .foregroundStyle(.white)
                 }
         }
     }

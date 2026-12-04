@@ -2,11 +2,9 @@ import SwiftUI
 import Charts
 
 struct TrainingView: View {
-    @Environment(\.presentationMode) var presentationMode
-    @Environment(\.displayScale) private var displayScale
+    @Environment(\.dismiss) private var dismiss
     
-    @EnvironmentObject var appModel: AppModel
-    @ObservedObject var trainerDataModel: TrainerDataModel
+    let trainerDataModel: TrainerDataModel
     @State private var modelName: String = ""
     @State private var chosenValidationDataset: String = ""
     @Binding var newDatasets: [Dataset]
@@ -206,7 +204,7 @@ struct TrainingView: View {
     private func closeView() {
         updateNewDataset()
         trainerDataModel.reset()
-        presentationMode.wrappedValue.dismiss()
+        dismiss()
     }
     
     private func updateNewDataset() {
@@ -222,18 +220,16 @@ struct TrainingView: View {
     }
     
     private func train() {
+#if os(macOS)
         guard trainerDataModel.currentTrainingDataset != nil else { return }
         let trainer = HandPoseTrainer()
         trainerDataModel.currentTrainer = trainer
-#if os(macOS)
-        Task(priority: .userInitiated) {
-            do {
-                try await trainer.train(with: trainerDataModel)
-            } catch {
-                print("Could not train ML model: \(error.localizedDescription)")
-            }
+        do {
+            try trainer.train(with: trainerDataModel)
+        } catch {
+            print("Could not train ML model: \(error.localizedDescription)")
         }
-        #endif
+#endif
     }
 }
 

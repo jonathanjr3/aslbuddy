@@ -2,40 +2,80 @@
 //  HandPoseTrainer.swift
 //  BSLBuddy
 //
-//  Created by Guest 2 on 16/11/2024.
-//
 
-
-import Foundation
-#if canImport(CreateML)
+#if os(macOS)
+import Combine
 import CreateML
-#endif
-import CoreML
+import Foundation
 
+@MainActor
 final class HandPoseTrainer {
-    #if os(macOS)
-    private var augmentationParameters = MLHandPoseClassifier.ImageAugmentationOptions()
-    var classifier: MLHandPoseClassifier?
+    private var job: MLJob<MLHandPoseClassifier>?
+    /// Kept for as long as the job runs: nothing is reported without them.
+    private var subscriptions = Set<AnyCancellable>()
 
-    var session: TrainingSession?
-        
-   func train(with dataModel: TrainerDataModel) async throws {
+    func train(with dataModel: TrainerDataModel) throws {
         guard let trainingDataset = dataModel.currentTrainingDataset?.directory else { return }
-        var modelParameters = MLHandPoseClassifier.ModelParameters()
-
+        var parameters = MLHandPoseClassifier.ModelParameters()
+        parameters.augmentationOptions = [.rotate, .translate, .horizontallyFlip]
         if let validationDataset = dataModel.currentValidationDataset?.directory {
-            modelParameters.validation = .dataSource(.labeledDirectories(at: validationDataset)) 
+            parameters.validation = .dataSource(.labeledDirectories(at: validationDataset))
         } else {
-            modelParameters.validation = .none
+            parameters.validation = .none
         }
 
-       augmentationParameters.insert(.rotate)
-       augmentationParameters.insert(.translate)
-       augmentationParameters.insert(.horizontallyFlip)
-       modelParameters.augmentationOptions = augmentationParameters
+        let job = try MLHandPoseClassifier.train(
+            trainingData: .labeledDirectories(at: trainingDataset), parameters: parameters
+        )
+        self.job = job
+        dataModel.currentState = .active
 
-        let trainingDataSource = MLHandPoseClassifier.DataSource.labeledDirectories(at: trainingDataset)
-        try await runTrainingSession(with: trainingDataSource, dataModel: dataModel, modelParameters: modelParameters)
+        job.progress.publisher(for: \.fractionCompleted)
+            .receive(on: DispatchQueue.main)
+            .sink { completed in
+                MainActor.assumeIsolated {
+                    dataModel.completed = (completed * 100).rounded()
+                    if let phase = MLProgress(progress: job.progress)?.phase.rawValue, phase != dataModel.currentPhase {
+                        dataModel.currentPhase = phase
+                    }
+                }
+            }
+            .store(in: &subscriptions)
+
+        job.result
+            .receive(on: DispatchQueue.main)
+            .sink { completion in
+                MainActor.assumeIsolated {
+                    if case .failure(let error) = completion {
+                        print("Error training model: \(error.localizedDescription)")
+                        dataModel.currentState = .error
+                    }
+                }
+            } receiveValue: { classifier in
+                MainActor.assumeIsolated {
+                    do {
+                        try Self.save(classifier, as: dataModel.modelName ?? "customMLModel")
+                        dataModel.completed = 100
+                        dataModel.currentState = .finished
+                    } catch {
+                        print("Error saving model: \(error.localizedDescription)")
+                        dataModel.currentState = .error
+                    }
+                }
+            }
+            .store(in: &subscriptions)
     }
-    #endif
+
+    func cancel() {
+        subscriptions.removeAll()
+        job?.cancel()
+        job = nil
+    }
+
+    private static func save(_ classifier: MLHandPoseClassifier, as name: String) throws {
+        guard let directory = URL.modelDirectory else { throw CocoaError(.fileNoSuchFile) }
+        try FileManager.default.createDirectory(at: directory)
+        try classifier.write(to: directory.appending(path: "\(name).mlmodel"))
+    }
 }
+#endif

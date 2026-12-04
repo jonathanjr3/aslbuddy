@@ -9,8 +9,10 @@
 import SwiftUI
 import PhotosUI
 
-class PhotoPickerDataModel: ObservableObject {
-    @Published var selection: [PhotosPickerItem] = []
+@MainActor
+@Observable
+final class PhotoPickerDataModel {
+    var selection: [PhotosPickerItem] = []
     
     func addImageFromPickerItem(_ pickerItem: PhotosPickerItem, to directory: URL) async {
         do {
@@ -39,5 +41,3 @@ struct PhotoFile: Transferable {
         }
     }
 }
-
-extension PhotosPickerItem: @unchecked Sendable {}

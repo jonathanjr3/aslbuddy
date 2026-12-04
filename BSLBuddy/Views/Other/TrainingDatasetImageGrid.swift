@@ -3,7 +3,6 @@ import PhotosUI
 
 
 struct TrainingDatasetImageGrid: View {
-    @Environment(\.displayScale) private var displayScale
     private let columns = [
         GridItem(.adaptive(minimum: Constants.photoSize.width, maximum: Constants.photoSize.height), spacing: Constants.photoSpacing)
     ]
@@ -16,8 +15,8 @@ struct TrainingDatasetImageGrid: View {
         isInEditMode ? "Done" : "Edit"
     }
     
-    @ObservedObject var trainerDataModel: TrainerDataModel
-    @StateObject private var photoPickerDataModel = PhotoPickerDataModel()
+    let trainerDataModel: TrainerDataModel
+    @State private var photoPickerDataModel = PhotoPickerDataModel()
     @State private var isInEditMode: Bool = false
     @State private var images: [URL] = []
     
@@ -31,13 +30,13 @@ struct TrainingDatasetImageGrid: View {
                 LazyVGrid(columns: columns, spacing: Constants.photoSpacing) {
                     PhotosPicker(selection: $photoPickerDataModel.selection,
                                  matching: .images,
-                                 photoLibrary: .shared()) {
-                        addPhotoButton()
+                                 photoLibrary: .shared()) { [isInEditMode] in
+                        AddPhotoLabel(disabled: isInEditMode)
                     }
-                                 .disabled(isInEditMode)
-                                 .onChange(of: photoPickerDataModel.selection) { _, _ in
-                                     addNewPhotos()
-                                 }
+                    .disabled(isInEditMode)
+                    .onChange(of: photoPickerDataModel.selection) { _, _ in
+                        addNewPhotos()
+                    }
                     ForEach(images, id: \.self) { url in
                         image(url)
                     }
@@ -52,14 +51,6 @@ struct TrainingDatasetImageGrid: View {
         .onAppear {
             updateImages()
         }
-    }
-    
-    private func addPhotoButton() -> some View {
-        Label("Add more photos", systemImage: "plus")
-            .font(.title)
-            .labelStyle(.iconOnly)
-            .frame(width: Constants.photoSize.width, height: Constants.photoSize.height)
-            .modifier(CellStyle(cornerRadius: Constants.photoCornerRadius, padding: 0.0, disabled: isInEditMode))
     }
     
     private func image(_ url : URL) -> some View {
@@ -123,5 +114,17 @@ struct TrainingDatasetImageGrid: View {
     
     private func updateImages() {
         images = dataset.getImages(from: label)
+    }
+}
+
+private struct AddPhotoLabel: View {
+    let disabled: Bool
+
+    var body: some View {
+        Label("Add more photos", systemImage: "plus")
+            .font(.title)
+            .labelStyle(.iconOnly)
+            .frame(width: Constants.photoSize.width, height: Constants.photoSize.height)
+            .modifier(CellStyle(cornerRadius: Constants.photoCornerRadius, padding: 0.0, disabled: disabled))
     }
 }

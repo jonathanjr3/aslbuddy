@@ -9,30 +9,25 @@
 import SwiftUI
 
 struct CameraView: View {
-    @EnvironmentObject var appModel: AppModel
+    @Environment(AppModel.self) private var appModel
     var showNodes: Bool = false
 
     private var showWarning: Bool {
         appModel.viewfinderImage != nil && appModel.currentMLModel != nil && !appModel.isHandInFrame
     }
 
-    private var previewImageSize: CGSize {
-        appModel.camera.previewImageSize
-    }
-
-    private var handJointPoints: [CGPoint] {
-        appModel.nodePoints
+    private var imageSize: CGSize {
+        appModel.viewfinderImage.map { CGSize(width: $0.width, height: $0.height) } ?? .zero
     }
 
     var body: some View {
-        ViewfinderView(image: $appModel.viewfinderImage)
-            .overlay(alignment: .center)  {
+        ViewfinderView(image: appModel.viewfinderImage)
+            .overlay {
                 if showNodes {
-                    HandPoseNodeOverlay(size: previewImageSize,
-                                        points: handJointPoints)
+                    HandPoseNodeOverlay(size: imageSize, points: appModel.prediction.joints ?? [])
                 }
             }
-            .overlay(alignment: .center) {
+            .overlay {
                 if showWarning {
                     CameraFrameOverlay()
                         .animation(.default, value: appModel.isHandInFrame)
@@ -41,19 +36,16 @@ struct CameraView: View {
             .task {
                 await appModel.camera.start()
             }
-            .onReceive(appModel.predictionTimer) { _ in
-                guard appModel.currentMLModel != nil else { return }
-                appModel.canPredict = true
+            .onAppear {
+                appModel.cameraViewAppeared()
             }
             .onDisappear {
-                appModel.canPredict = false
+                appModel.cameraViewDisappeared()
             }
     }
 }
 
-struct CameraView_Previews: PreviewProvider {
-    static var previews: some View {
-        CameraView(showNodes: true)
-            .environmentObject(AppModel())
-    }
+#Preview {
+    CameraView(showNodes: true)
+        .environment(AppModel())
 }

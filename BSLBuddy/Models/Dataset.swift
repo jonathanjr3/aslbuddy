@@ -8,9 +8,11 @@
 
 import SwiftUI
 
-final class Dataset: ObservableObject, Identifiable {
-    @Published var name: String
-    @Published var isNew: Bool
+@MainActor
+@Observable
+final class Dataset: Identifiable {
+    var name: String
+    var isNew: Bool
     let type: DatasetType
     let moves: [String]
 
@@ -100,15 +102,9 @@ final class Dataset: ObservableObject, Identifiable {
                     try FileManager.default.createDirectory(at: newSubDirectory)
                     let url = newSubDirectory.appending(path: fileName)
                     guard !url.fileExists else { continue }
-                    Task {
-                        do {
-                            try FileManager.default.copyItem(at: content, to: url)
-                        } catch {
-                            print("Error copying url \(error)")
-                        }
-                    }
+                    try FileManager.default.copyItem(at: content, to: url)
                 } catch {
-                    print("Error creating directory \(error)")
+                    print("Error copying \(fileName): \(error)")
                 }
             }
         }
