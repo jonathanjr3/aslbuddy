@@ -8,47 +8,35 @@
 import SwiftUI
 
 struct ContentView: View {
-    @StateObject var appModel: AppModel = AppModel()
-    @State var predictedMove: String = BSLAlphabetsNumbers.unknown.rawValue
-    
+    @State private var appModel = AppModel()
     @State private var isPresentingTrainingView: Bool = false
     @State private var isPresentingDebugView: Bool = false
-    
+
     var body: some View {
         NavigationStack {
             VStack {
                 CameraView()
-                    .environmentObject(appModel)
-                    .onChange(of: appModel.predictionLabel) { _, _ in
-                        updatePredictions(with: appModel.predictionLabel)
-
-                    }
-                    .overlay(alignment: .bottom) {
-                        if !appModel.isQuizMode {
-                            VStack {
-                                PredictionLabelOverlay(label: appModel.predictionLabel, confidence: appModel.confidence)
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                            }
+                    .overlay(alignment: .bottomTrailing) {
+                        if appModel.quiz == nil {
+                            PredictionLabelOverlay(prediction: appModel.prediction)
                         }
                     }
                     .overlay(alignment: .top) {
-                        if appModel.isQuizMode {
+                        if let quiz = appModel.quiz {
                             RoundedRectangle(cornerRadius: 10.0, style: .continuous)
                                 .fill(Color.translucentBlack)
                                 .frame(maxWidth: .infinity, maxHeight: 40)
                                 .padding()
                                 .overlay {
-                                    Text(appModel.currentQuestion)
+                                    Text(quiz.prompt)
                                         .font(.system(.callout, design: .rounded, weight: .semibold))
                                         .foregroundStyle(.white)
                                 }
                         }
                     }
                 HStack {
-                    Button(appModel.isQuizMode ? "Go to practice mode" : "Go to quiz mode") {
-                        appModel.isQuizMode.toggle()
-                        appModel.currentQuestion = appModel.getRandomQuestion() ?? ""
-                        appModel.hasQuestionGenerated = true
+                    Button(appModel.quiz == nil ? "Go to quiz mode" : "Go to practice mode") {
+                        appModel.toggleQuiz()
                     }
 #if os(macOS)
                     Button("Train Model", systemImage: "chevron.forward") {
@@ -64,24 +52,17 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity)
                 }
             }
-            .task {
-                await appModel.useLastTrainedModel()
-            }
             .navigationDestination(isPresented: $isPresentingTrainingView) {
                 DatasetView()
-                    .environmentObject(appModel)
             }
             .navigationDestination(isPresented: $isPresentingDebugView) {
                 DebugModeView()
-                    .environmentObject(appModel)
             }
         }
-    }
-}
-
-extension ContentView {
-    func updatePredictions(with predictionLabel: String) {
-        predictedMove = predictionLabel
+        .environment(appModel)
+        .task {
+            await appModel.run()
+        }
     }
 }
 

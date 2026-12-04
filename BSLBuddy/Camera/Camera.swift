@@ -2,427 +2,150 @@
 //  Camera.swift
 //  BSLBuddy
 //
-//  Created by Guest 2 on 16/11/2024.
-//
-
 
 import AVFoundation
 import CoreImage
-#if canImport(UIKit)
-import UIKit
-#endif
-import os.log
+import os
 
-class Camera: NSObject {
+/// Captures video, and hands out preview images and hand pose predictions.
+///
+/// `@unchecked Sendable` because the mutable state is only used on `sessionQueue`.
+/// The video output calls back on its own queue, which only uses immutable properties.
+final class Camera: NSObject, @unchecked Sendable {
+    let predictor = HandPosePredictor()
+
+    /// The latest camera image. Images nobody took in time are dropped.
+    let previews: AsyncStream<CGImage>
+    /// The latest prediction. Predictions nobody took in time are dropped.
+    let predictions: AsyncStream<HandPosePrediction>
+
+    private let previewContinuation: AsyncStream<CGImage>.Continuation
+    private let predictionContinuation: AsyncStream<HandPosePrediction>.Continuation
+
+    /// Shared by every frame, because creating a context is expensive.
+    private let ciContext = CIContext()
+
+    private let sessionQueue = DispatchQueue(label: "session queue")
+    private let videoQueue = DispatchQueue(label: "VideoDataOutputQueue")
     private let captureSession = AVCaptureSession()
-    private var isCaptureSessionConfigured = false
-    private var deviceInput: AVCaptureDeviceInput?
-    private var photoOutput: AVCapturePhotoOutput?
-    private var videoOutput: AVCaptureVideoDataOutput?
-    private var sessionQueue: DispatchQueue!
-    
-    private var allCaptureDevices: [AVCaptureDevice] {
-        #if os(macOS)
-        AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInWideAngleCamera], mediaType: .video, position: .unspecified).devices
-        #else
-        AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInTrueDepthCamera, .builtInDualCamera, .builtInDualWideCamera, .builtInWideAngleCamera, .builtInUltraWideCamera], mediaType: .video, position: .unspecified).devices
-        #endif
-    }
-    
-    private var frontCaptureDevices: [AVCaptureDevice] {
-        allCaptureDevices
-            .filter { $0.position == .front }
-    }
-    
-    private var backCaptureDevices: [AVCaptureDevice] {
-        allCaptureDevices
-            .filter { $0.position == .back }
-    }
-    
-    private var captureDevices: [AVCaptureDevice] {
-        var devices = [AVCaptureDevice]()
-        #if os(macOS) || (os(iOS) && targetEnvironment(macCatalyst))
-        devices += allCaptureDevices
-        #else
-        if let frontDevice = frontCaptureDevices.first {
-            devices += [frontDevice]
-        }
-        if let backDevice = backCaptureDevices.first {
-            devices += [backDevice]
-        }
-        #endif
-        return devices
-    }
-    
-    private var availableCaptureDevices: [AVCaptureDevice] {
-        captureDevices
-            .filter( { $0.isConnected } )
-            .filter( { !$0.isSuspended } )
-    }
-    
-    private var captureDevice: AVCaptureDevice? {
-        didSet {
-            guard let captureDevice = captureDevice else { return }
-            logger.debug("Using capture device: \(captureDevice.localizedName)")
-            updateSessionForCaptureDevice(captureDevice)
-        }
-    }
-    
-    var isRunning: Bool {
-        captureSession.isRunning
-    }
-    
-    var isUsingFrontCaptureDevice: Bool {
-        guard let captureDevice = captureDevice else { return false }
-        return frontCaptureDevices.contains(captureDevice)
-    }
-    
-    var isUsingBackCaptureDevice: Bool {
-        guard let captureDevice = captureDevice else { return false }
-        return backCaptureDevices.contains(captureDevice)
-    }
-
-    private var addToPhotoStream: ((AVCapturePhoto) -> Void)?
-    
-    private var addToPreviewStream: ((CIImage) -> Void)?
-    
-    var isPreviewPaused = false
-    
-    lazy var previewStream: AsyncStream<CIImage> = {
-        AsyncStream { continuation in
-            addToPreviewStream = { ciImage in
-                if !self.isPreviewPaused {
-                    continuation.yield(ciImage)
-                }
-            }
-        }
-    }()
-    
-    lazy var photoStream: AsyncStream<AVCapturePhoto> = {
-        AsyncStream { continuation in
-            addToPhotoStream = { photo in
-                continuation.yield(photo)
-            }
-        }
-    }()
-    
-    var mlDelegate: MLDelegate?
-    var previewImageSize: CGSize = .zero
+    private var output: AVCaptureVideoDataOutput?
+    private var isConfigured = false
+    #if os(iOS)
+    private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
+    private var rotationObservation: NSKeyValueObservation?
+    #endif
 
     override init() {
+        (previews, previewContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
+        (predictions, predictionContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
         super.init()
-        initialize()
-    }
-    
-    private func initialize() {
-        sessionQueue = DispatchQueue(label: "session queue")
-        #if os(iOS)
-        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
-        NotificationCenter.default.addObserver(self, selector: #selector(updateForDeviceOrientation), name: UIDevice.orientationDidChangeNotification, object: nil)
-        #endif
-    }
-    
-    private func configureCaptureSession(completionHandler: (_ success: Bool) -> Void) {
-        
-        var success = false
-        
-        self.captureSession.beginConfiguration()
-        
-        defer {
-            self.captureSession.commitConfiguration()
-            completionHandler(success)
-        }
-        
-        guard
-            let captureDevice = captureDevice,
-            let deviceInput = try? AVCaptureDeviceInput(device: captureDevice)
-        else {
-            logger.error("Failed to obtain video input.")
-            return
-        }
-        
-        let photoOutput = AVCapturePhotoOutput()
-                        
-        captureSession.sessionPreset = AVCaptureSession.Preset.photo
-
-        let videoOutput = AVCaptureVideoDataOutput()
-        videoOutput.setSampleBufferDelegate(self, queue: DispatchQueue(label: "VideoDataOutputQueue"))
-  
-        guard captureSession.canAddInput(deviceInput) else {
-            logger.error("Unable to add device input to capture session.")
-            return
-        }
-        guard captureSession.canAddOutput(photoOutput) else {
-            logger.error("Unable to add photo output to capture session.")
-            return
-        }
-        guard captureSession.canAddOutput(videoOutput) else {
-            logger.error("Unable to add video output to capture session.")
-            return
-        }
-        
-        captureSession.addInput(deviceInput)
-        captureSession.addOutput(photoOutput)
-        captureSession.addOutput(videoOutput)
-        
-        self.deviceInput = deviceInput
-        self.photoOutput = photoOutput
-        self.videoOutput = videoOutput
-        
-        photoOutput.maxPhotoQualityPrioritization = .balanced
-
-        updateMaxPhotoDimensions()
-
-        updateVideoOutputConnection()
-        
-        isCaptureSessionConfigured = true
-        
-        success = true
-    }
-    
-    private func checkAuthorization() async -> Bool {
-        switch AVCaptureDevice.authorizationStatus(for: .video) {
-        case .authorized:
-            logger.debug("Camera access authorized.")
-            return true
-        case .notDetermined:
-            logger.debug("Camera access not determined.")
-            sessionQueue.suspend()
-            let status = await AVCaptureDevice.requestAccess(for: .video)
-            sessionQueue.resume()
-            return status
-        case .denied:
-            logger.debug("Camera access denied.")
-            return false
-        case .restricted:
-            logger.debug("Camera library access restricted.")
-            return false
-        @unknown default:
-            return false
-        }
-    }
-    
-    private func deviceInputFor(device: AVCaptureDevice?) -> AVCaptureDeviceInput? {
-        guard let validDevice = device else { return nil }
-        do {
-            return try AVCaptureDeviceInput(device: validDevice)
-        } catch let error {
-            logger.error("Error getting capture device input: \(error.localizedDescription)")
-            return nil
-        }
-    }
-    
-    private func updateSessionForCaptureDevice(_ captureDevice: AVCaptureDevice) {
-        guard isCaptureSessionConfigured else { return }
-        
-        captureSession.beginConfiguration()
-        defer { captureSession.commitConfiguration() }
-
-        for input in captureSession.inputs {
-            if let deviceInput = input as? AVCaptureDeviceInput {
-                captureSession.removeInput(deviceInput)
-            }
-        }
-        
-        if let deviceInput = deviceInputFor(device: captureDevice) {
-            if !captureSession.inputs.contains(deviceInput), captureSession.canAddInput(deviceInput) {
-                captureSession.addInput(deviceInput)
-            }
-        }
-        
-        updateMaxPhotoDimensions()
-
-        updateVideoOutputConnection()
-    }
-    
-    private func updateVideoOutputConnection() {
-        if let videoOutput = videoOutput, let videoOutputConnection = videoOutput.connection(with: .video) {
-            if videoOutputConnection.isVideoMirroringSupported {
-                videoOutputConnection.isVideoMirrored = isUsingFrontCaptureDevice
-            }
-        }
     }
 
-    private func updateMaxPhotoDimensions() {
-        guard let captureDevice = captureDevice, let photoOutput = photoOutput else { return }
-        
-        if let highestSupportedPhotoDimensions = captureDevice.activeFormat.supportedMaxPhotoDimensions.last {
-            photoOutput.maxPhotoDimensions = highestSupportedPhotoDimensions
-        }
+    deinit {
+        previewContinuation.finish()
+        predictionContinuation.finish()
     }
 
     func start() async {
-        let authorized = await checkAuthorization()
-        guard authorized else {
+        guard await isAuthorized() else {
             logger.error("Camera access was not authorized.")
             return
         }
-        
-        if isCaptureSessionConfigured {
-            if !captureSession.isRunning {
-                sessionQueue.async { [self] in
-                    self.captureSession.startRunning()
-                }
-            }
-            return
-        }
-        
         sessionQueue.async { [self] in
-            if captureDevice == nil {
-                captureDevice = availableCaptureDevices.first ?? AVCaptureDevice.default(for: .video)
-            }
-
-            self.configureCaptureSession { success in
-                guard success else { return }
-                self.captureSession.startRunning()
-            }
-        }
-    }
-    
-    func stop() {
-        guard isCaptureSessionConfigured else { return }
-        
-        if captureSession.isRunning {
-            sessionQueue.async {
-                self.captureSession.stopRunning()
-            }
-        }
-    }
-    
-    func switchCaptureDevice() {
-        sessionQueue.async {
-            let availableCaptureDevices = self.availableCaptureDevices
-            if let captureDevice = self.captureDevice, let index = availableCaptureDevices.firstIndex(of: captureDevice) {
-                let nextIndex = (index + 1) % availableCaptureDevices.count
-                self.captureDevice = availableCaptureDevices[nextIndex]
-            } else {
-                self.captureDevice = AVCaptureDevice.default(for: .video)
+            configureIfNeeded()
+            if isConfigured, !captureSession.isRunning {
+                captureSession.startRunning()
             }
         }
     }
 
-    #if os(iOS)
-    private var deviceOrientation: UIDeviceOrientation {
-        var orientation = UIDevice.current.orientation
-        if orientation == UIDeviceOrientation.unknown {
-            orientation = UIScreen.main.orientation
-        }
-        return orientation
-    }
-    #endif
-    
-    @objc
-    func updateForDeviceOrientation() {
-        //TODO: Figure out if we need this for anything.
-    }
-    
-    #if os(iOS)
-    private func videoOrientationFor(_ deviceOrientation: UIDeviceOrientation) -> AVCaptureVideoOrientation? {
-        switch deviceOrientation {
-        case .portrait: return AVCaptureVideoOrientation.portrait
-        case .portraitUpsideDown: return AVCaptureVideoOrientation.portraitUpsideDown
-        case .landscapeLeft: return AVCaptureVideoOrientation.landscapeRight
-        case .landscapeRight: return AVCaptureVideoOrientation.landscapeLeft
-        default: return nil
+    private func isAuthorized() async -> Bool {
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized: true
+        case .notDetermined: await AVCaptureDevice.requestAccess(for: .video)
+        default: false
         }
     }
-#endif
-    
-    func takePhoto() {
-        guard let photoOutput = self.photoOutput else { return }
-        
-        sessionQueue.async {
-            var photoSettings = AVCapturePhotoSettings()
 
-            if photoOutput.availablePhotoCodecTypes.contains(.hevc) {
-                photoSettings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
-            }
-            
-            let isFlashAvailable = self.deviceInput?.device.isFlashAvailable ?? false
-            photoSettings.flashMode = isFlashAvailable ? .auto : .off
-            #if os(iOS)
-            if let previewPhotoPixelFormatType = photoSettings.availablePreviewPhotoPixelFormatTypes.first {
-                photoSettings.previewPhotoFormat = [kCVPixelBufferPixelFormatTypeKey as String: previewPhotoPixelFormatType]
-            }
-            #endif
-            photoSettings.photoQualityPrioritization = .balanced
-            
-            if let photoOutputVideoConnection = photoOutput.connection(with: .video) {
-                photoOutputVideoConnection.videoOrientation = .portrait
-                #if os(iOS)
-                if photoOutputVideoConnection.isVideoOrientationSupported,
-                    let videoOrientation = self.videoOrientationFor(self.deviceOrientation) {
-                    photoOutputVideoConnection.videoOrientation = videoOrientation
-                }
-                #endif
-            }
-            
-            photoOutput.capturePhoto(with: photoSettings, delegate: self)
-        }
-    }
-}
+    // MARK: - On the session queue
 
-extension Camera: AVCapturePhotoCaptureDelegate {
-    func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
-        if let error = error {
-            logger.error("Error capturing photo: \(error.localizedDescription)")
+    private func configureIfNeeded() {
+        guard !isConfigured else { return }
+
+        captureSession.beginConfiguration()
+        defer { captureSession.commitConfiguration() }
+
+        guard let device = Self.preferredDevice(), let input = try? AVCaptureDeviceInput(device: device) else {
+            logger.error("Failed to obtain video input.")
             return
         }
-        
-        addToPhotoStream?(photo)
+        let output = AVCaptureVideoDataOutput()
+        output.setSampleBufferDelegate(self, queue: videoQueue)
+
+        #if !os(visionOS)
+        captureSession.sessionPreset = .photo
+        #endif
+        guard captureSession.canAddInput(input), captureSession.canAddOutput(output) else {
+            logger.error("Unable to add the camera or its output to the capture session.")
+            return
+        }
+        captureSession.addInput(input)
+        captureSession.addOutput(output)
+
+        if let connection = output.connection(with: .video) {
+            if connection.isVideoMirroringSupported {
+                #if !os(visionOS)
+                connection.automaticallyAdjustsVideoMirroring = false
+                #endif
+                connection.isVideoMirrored = device.position == .front
+            }
+        }
+        self.output = output
+        keepLevel(device)
+        isConfigured = true
+    }
+
+    /// Keeps the video level as the device rotates.
+    private func keepLevel(_ device: AVCaptureDevice) {
+        #if os(iOS)
+        let coordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
+        rotationCoordinator = coordinator
+        rotationObservation = coordinator.observe(
+            \.videoRotationAngleForHorizonLevelCapture, options: [.initial, .new]
+        ) { [weak self] _, change in
+            guard let self, let angle = change.newValue else { return }
+            sessionQueue.async {
+                guard let connection = self.output?.connection(with: .video),
+                      connection.isVideoRotationAngleSupported(angle)
+                else { return }
+                connection.videoRotationAngle = angle
+            }
+        }
+        #endif
+    }
+
+    /// The front camera if there is one.
+    private static func preferredDevice() -> AVCaptureDevice? {
+        AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front)
+            ?? AVCaptureDevice.default(for: .video)
     }
 }
 
 extension Camera: AVCaptureVideoDataOutputSampleBufferDelegate {
-    
-    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+    func captureOutput(
+        _ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection
+    ) {
         guard let pixelBuffer = sampleBuffer.imageBuffer else { return }
-        
-        #if os(iOS)
-        if connection.isVideoOrientationSupported,
-           let videoOrientation = videoOrientationFor(deviceOrientation) {
-            connection.videoOrientation = videoOrientation
+
+        let image = CIImage(cvPixelBuffer: pixelBuffer)
+        if let preview = ciContext.createCGImage(image, from: image.extent) {
+            previewContinuation.yield(preview)
         }
-        #endif
-
-        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-        addToPreviewStream?(ciImage)
-        previewImageSize = ciImage.extent.size
-        
-        guard let delegate = mlDelegate else { return }
-
-        Task {
-            await delegate.gatherObservations(pixelBuffer: pixelBuffer)
+        // Predicting here rather than in a task means frames that arrive in the meantime are dropped.
+        if let prediction = predictor.predict(pixelBuffer) {
+            predictionContinuation.yield(prediction)
         }
     }
 }
 
-#if os(iOS)
-fileprivate extension UIScreen {
-
-    var orientation: UIDeviceOrientation {
-        let point = coordinateSpace.convert(CGPoint.zero, to: fixedCoordinateSpace)
-        if point == CGPoint.zero {
-            return .portrait
-        } else if point.x != 0 && point.y != 0 {
-            return .portraitUpsideDown
-        } else if point.x == 0 && point.y != 0 {
-            return .landscapeRight //.landscapeLeft
-        } else if point.x != 0 && point.y == 0 {
-            return .landscapeLeft //.landscapeRight
-        } else {
-            return .unknown
-        }
-    }
-}
-#endif
-
-fileprivate let logger = Logger(subsystem: "com.sheffhack.BSLBuddy", category: "Camera")
-
-protocol MLDelegate: AnyObject {
-    func updateMLModel(with model: NSObject)
-    func gatherObservations(pixelBuffer: CVImageBuffer) async
-}
-
-extension Camera: @unchecked Sendable {}
-extension CVBuffer: @unchecked Sendable {}
+private let logger = Logger(subsystem: "com.sheffhack.BSLBuddy", category: "Camera")

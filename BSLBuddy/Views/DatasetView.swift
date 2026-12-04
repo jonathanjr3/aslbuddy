@@ -9,8 +9,7 @@
 import SwiftUI
 
 struct DatasetView: View {
-    @EnvironmentObject var appModel: AppModel
-    @StateObject var trainerDataModel = TrainerDataModel()
+    @State private var trainerDataModel = TrainerDataModel()
 
     @State private var localDatasets: [Dataset] = []
     @State private var newDatasets: [Dataset] = []
@@ -50,7 +49,6 @@ struct DatasetView: View {
 
     private func datasetCell(_ dataset: Dataset) -> some View {
         TrainingDatasetCell(trainerDataModel: trainerDataModel, dataset: dataset)
-            .environmentObject(appModel)
     }
 
     private func addDatasetToolbarItem() -> some ToolbarContent {
@@ -58,7 +56,6 @@ struct DatasetView: View {
         ToolbarItem(placement: .confirmationAction) {
             NavigationLink {
                 TrainingView(trainerDataModel: trainerDataModel, newDatasets: $newDatasets)
-                    .environmentObject(appModel)
                     .onAppear {
                         let newDataset = Dataset(type: .training, moves: trainerDataModel.moves, isNew: true)
                         trainerDataModel.currentTrainingDataset = newDataset
@@ -73,7 +70,6 @@ struct DatasetView: View {
         ToolbarItem(placement: .navigationBarTrailing) {
             NavigationLink {
                 TrainingView(trainerDataModel: trainerDataModel, newDatasets: $newDatasets)
-                    .environmentObject(appModel)
                     .onAppear {
                         let newDataset = Dataset(type: .training, moves: trainerDataModel.moves, isNew: true)
                         trainerDataModel.currentTrainingDataset = newDataset
@@ -95,6 +91,6 @@ struct DatasetView: View {
 struct DatasetView_Previews: PreviewProvider {
     static var previews: some View {
         DatasetView()
-            .environmentObject(AppModel())
+            .environment(AppModel())
     }
 }

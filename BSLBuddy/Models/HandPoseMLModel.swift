@@ -2,55 +2,50 @@
 //  HandPoseMLModel.swift
 //  BSLBuddy
 //
-//  Created by Guest 2 on 16/11/2024.
-//
 
-
-import Foundation
 import CoreML
 
-final class HandPoseMLModel: NSObject, Identifiable {
+/// `@unchecked Sendable` because `MLModel` isn't `Sendable`. Predictions are only made on the camera's video queue.
+struct HandPoseMLModel: Identifiable, Hashable, @unchecked Sendable {
     let name: String
-    let mlModel: MLModel
     let url: URL
-    
-    private var classLabels: [Any] {
-        mlModel.modelDescription.classLabels ?? []
-    }
+    let mlModel: MLModel
 
-    init(name: String, mlModel: MLModel, url: URL) {
-        self.name = name
-        self.mlModel = mlModel
+    var id: URL { url }
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.url == rhs.url }
+    func hash(into hasher: inout Hasher) { hasher.combine(url) }
+
+    init(contentsOf url: URL) async throws {
+        // Trained models are saved uncompiled, and can't be loaded that way.
+        let compiledURL = url.pathExtension == "mlmodelc" ? url : try await MLModel.compileModel(at: url)
+        self.mlModel = try await MLModel.load(contentsOf: compiledURL)
         self.url = url
+        self.name = url.lastPathComponent
     }
 
-    func predict(poses: HandPoseInput) throws -> HandPoseOutput? {
-        let features = try mlModel.prediction(from: poses)
-        let output = HandPoseOutput(features: features)
-        return output
+    /// The model built into the app.
+    static func loadDefault() async -> HandPoseMLModel? {
+        guard let url = URL.defaultMLModel else { return nil }
+        do {
+            return try await HandPoseMLModel(contentsOf: url)
+        } catch {
+            print("Could not load default ML model: \(error.localizedDescription)")
+            return nil
+        }
     }
-}
 
-class HandPoseInput {
-    var poses: MLMultiArray
-    
-    init(poses: MLMultiArray) {
-        self.poses = poses
-    }
-}
-
-class HandPoseOutput {
-    let provider : MLFeatureProvider
-
-    lazy var labelProbabilities: [String : Double] = { [unowned self] in
-        self.getOutputProbabilities()
-    }()
-
-    lazy var label: String = { [unowned self] in
-        self.getOutputLabel()
-    }()
-
-    init(features: MLFeatureProvider) {
-        self.provider = features
+    /// The models trained in the app, newest first.
+    static func loadTrained(excluding existing: Set<HandPoseMLModel> = []) async -> [HandPoseMLModel] {
+        guard let directory = URL.modelDirectory else { return [] }
+        var models: [HandPoseMLModel] = []
+        for url in directory.directoryContentsOrderedByDate where !existing.contains(where: { $0.url == url }) {
+            do {
+                models.append(try await HandPoseMLModel(contentsOf: url))
+            } catch {
+                print("Could not load ML model \(url.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+        return models
     }
 }

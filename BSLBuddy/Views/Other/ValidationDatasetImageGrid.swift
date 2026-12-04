@@ -3,7 +3,6 @@ import PhotosUI
 
 
 struct ValidationDatasetImageGrid: View {
-    @Environment(\.displayScale) private var displayScale
     private let columns = [
         GridItem(.adaptive(minimum: Constants.photoSize.width, maximum: Constants.photoSize.height), spacing: Constants.photoSpacing)
     ]

@@ -7,12 +7,10 @@
 
 
 import SwiftUI
-import CoreML
-#if canImport(CreateML)
-import CreateML
-#endif
 
-final class TrainerDataModel: ObservableObject {
+@MainActor
+@Observable
+final class TrainerDataModel {
     enum State: String {
         case inactive
         case active
@@ -20,15 +18,15 @@ final class TrainerDataModel: ObservableObject {
         case error
     }
 
-    var trainingMetrics = TrainingMetrics()
-
-    @Published var modelName: String?
-    @Published var currentTrainer: HandPoseTrainer?
-    @Published var currentTrainingDataset: Dataset?
-    @Published var currentValidationDataset: Dataset?
-    @Published var completed: Double = 0.0
-    @Published var currentPhase: String = ""
-    @Published var currentState: State = .inactive
+    var modelName: String?
+    #if os(macOS)
+    var currentTrainer: HandPoseTrainer?
+    #endif
+    var currentTrainingDataset: Dataset?
+    var currentValidationDataset: Dataset?
+    var completed: Double = 0.0
+    var currentPhase: String = ""
+    var currentState: State = .inactive
 
     var disableTrainingButton: Bool {
         guard let modelName = modelName, !modelName.isEmpty, let trainingDataset = currentTrainingDataset else { return true }
@@ -64,7 +62,8 @@ final class TrainerDataModel: ObservableObject {
     }
 
     var localValidationDatasetNames: [String] {
-        localValidationDatasets.map { $0.name }
+        // Not through `localValidationDatasets`, which copies the images.
+        URL.validationDirectoryInResources?.directoryContents.map(\.lastPathComponent) ?? []
     }
 
     var moves: [String] {
@@ -72,11 +71,10 @@ final class TrainerDataModel: ObservableObject {
     }
 
     func reset() {
-        trainingMetrics = TrainingMetrics()
 #if os(macOS)
         currentTrainer?.cancel()
-#endif
         currentTrainer = nil
+#endif
         currentTrainingDataset = nil
         currentValidationDataset = nil
         completed = 0.0
@@ -84,5 +82,3 @@ final class TrainerDataModel: ObservableObject {
         currentState = .inactive
     }
 }
-
-extension TrainerDataModel: @unchecked Sendable {}

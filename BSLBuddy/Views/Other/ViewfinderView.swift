@@ -1,12 +1,12 @@
 import SwiftUI
 
 struct ViewfinderView: View {
-    @Binding var image: Image?
-    
+    let image: CGImage?
+
     var body: some View {
         GeometryReader { geometry in
-            if let image = image {
-                image
+            if let image {
+                Image(decorative: image, scale: 1)
                     .resizable()
                     .scaledToFill()
                     .frame(width: geometry.size.width, height: geometry.size.height)

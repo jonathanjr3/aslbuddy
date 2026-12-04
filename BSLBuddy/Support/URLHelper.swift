@@ -9,7 +9,7 @@
 import Foundation
 
 extension URL {
-    static var documentDirectory: URL? = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+    static let documentDirectory: URL? = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
     
     static var modelDirectory: URL? {
         return documentDirectory?.appendingPathComponent("Models", isDirectory: true)
@@ -35,7 +35,7 @@ extension URL {
         return datasetDirectory?.appendingPathComponent("Validation", isDirectory: true)
     }
     
-    static var resourceDirectory: URL? = Bundle.main.resourceURL
+    static let resourceDirectory: URL? = Bundle.main.resourceURL
     
     static var defaultMLModel: URL? {
         return resourceDirectory?.appendingPathComponent(AppModel.defaultMLModelName)
@@ -77,13 +77,10 @@ extension URL {
                                                                    options: [.skipsHiddenFiles,
                                                                              .skipsPackageDescendants,
                                                                              .skipsSubdirectoryDescendants])
-            do {
-                return try urls.sorted {
-                    try $0.resourceValues(forKeys: [.creationDateKey]).creationDate ?? Date.distantPast > $1.resourceValues(forKeys: [.creationDateKey]).creationDate ?? Date.distantPast
-                }
-            } catch {
-                return urls
+            func creationDate(_ url: URL) -> Date {
+                (try? url.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
             }
+            return urls.sorted { creationDate($0) > creationDate($1) }
         } catch {
             print("Error: \(error.localizedDescription)")
         }
@@ -91,15 +88,12 @@ extension URL {
     }
 
     var directoryExists: Bool {
-        var isDir: ObjCBool = true
-        let path = self.path
-        return FileManager.default.fileExists(atPath: path, isDirectory: &isDir)
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
     
     var fileExists: Bool {
-        var isDir: ObjCBool = false
-        let path = self.path
-        return FileManager.default.fileExists(atPath: path, isDirectory: &isDir)
+        FileManager.default.fileExists(atPath: path)
     }
     
     func getTotalFilesInDataset() -> Int {
@@ -126,14 +120,5 @@ extension FileManager {
         if url.directoryExists {
             try FileManager.default.removeItem(at: url)
         }
-    }
-}
-
-extension Task where Success == Never, Failure == Never {
-    static func sleep(seconds: Double) async {
-        let duration = UInt64(seconds * 1_000_000_000)
-        do {
-            try await Task.sleep(nanoseconds: duration)
-        } catch { }
     }
 }

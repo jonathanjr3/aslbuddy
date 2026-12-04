@@ -6,158 +6,76 @@
 //
 
 
-import SwiftUI
 import Charts
+import SwiftUI
 
 struct DebugModeView: View {
-    @EnvironmentObject var appModel: AppModel
-#if os(iOS)
-    @State private var orientation = UIDeviceOrientation.unknown
-#endif
-    
-    private var livePredictionData: [PredictionMetric] {
-        return appModel.predictionProbability.data
-    }
-    
+    @Environment(AppModel.self) private var appModel
+    @State private var isLandscape = false
+
     var body: some View {
         NavigationStack {
-#if os(iOS)
-            if orientation.isLandscape || orientation.isFlat {
-                HStack(spacing: 0) {
-                    CameraView(showNodes: true)
-                        .environmentObject(appModel)
-                        .overlay(alignment: .bottomTrailing) {
-                            PredictionLabelOverlay(label: appModel.predictionLabel, confidence: appModel.confidence)
-                        }
-                    predictionBarChart()
-                }
-                .toolbar {
-                    availableMLModelsToolbarItem()
-                }
-                .task {
-                    await appModel.findExistingModels()
-                }
-            } else {
-                VStack(alignment: .center, spacing: 0) {
-                    CameraView(showNodes: true)
-                        .environmentObject(appModel)
-                        .overlay(alignment: .bottomTrailing) {
-                            PredictionLabelOverlay(label: appModel.predictionLabel, confidence: appModel.confidence)
-                        }
-                    predictionBarChart()
-                }
-                .task {
-                    await appModel.findExistingModels()
-                }
-                .toolbar {
-                    availableMLModelsToolbarItem()
-                }
-            }
-#else
-            VStack(alignment: .center, spacing: 0) {
+            let layout = isLandscape ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+            layout {
                 CameraView(showNodes: true)
-                    .environmentObject(appModel)
                     .overlay(alignment: .bottomTrailing) {
-                        PredictionLabelOverlay(label: appModel.predictionLabel, confidence: appModel.confidence)
+                        PredictionLabelOverlay(prediction: appModel.prediction)
                     }
-                predictionBarChart()
+                PredictionChart(probabilities: appModel.prediction.probabilities, isVertical: !isLandscape)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onGeometryChange(for: Bool.self) { $0.size.width > $0.size.height } action: { isLandscape = $0 }
             .task {
-                await appModel.findExistingModels()
+                await appModel.findTrainedModels()
             }
             .toolbar {
-                availableMLModelsToolbarItem()
-            }
-#endif
-        }
-        .accentColor(.accentColor)
-    }
-    
-    @ViewBuilder
-    private func predictionBarChart() -> some View {
-#if os(iOS)
-        if (orientation.isLandscape || orientation.isFlat) {
-            ScrollView(.vertical) {
-                VStack {
-                    Chart(livePredictionData, id: \.category) {
-                        BarMark(xStart: .value("zero", 0.0),
-                                xEnd: .value("Probability", $0.value),
-                                y: .value("Category", $0.category))
+                ToolbarItem(placement: .confirmationAction) {
+                    NavigationLink("ML Models") {
+                        MLModelListView()
                     }
-                    .chartXScale(domain: 0...1)
-                    .chartXAxisLabel("Confidence")
-                    .chartXAxis(.visible)
-                    .chartYAxis(.visible)
-                    .animation(.easeIn, value: livePredictionData)
-                    .foregroundColor(.accentColor)
                 }
-                .modifier(ChartViewStyle())
-            }
-        } else {
-            ScrollView(.horizontal) {
-                HStack {
-                    Chart(livePredictionData, id: \.category) {
-                        BarMark(x: .value("Category", $0.category),
-                                yStart: .value("zero", 0.0),
-                                yEnd: .value("Probability", $0.value))
-                    }
-                    .chartYScale(domain: 0...1)
-                    .chartYAxisLabel("Confidence")
-                    .chartXAxis(.visible)
-                    .chartYAxis(.visible)
-                    .animation(.easeIn, value: livePredictionData)
-                    .foregroundColor(.accentColor)
-                }
-                .modifier(ChartViewStyle())
             }
         }
-#else
-        ScrollView(.horizontal) {
-            HStack {
-                Chart(livePredictionData, id: \.category) {
-                    BarMark(x: .value("Category", $0.category),
-                            yStart: .value("zero", 0.0),
-                            yEnd: .value("Probability", $0.value))
-                }
-                .chartYScale(domain: 0...1)
-                .chartYAxisLabel("Confidence")
-                .chartXAxis(.visible)
-                .chartYAxis(.visible)
-                .animation(.easeIn, value: livePredictionData)
-                .foregroundColor(.accentColor)
-                .frame(maxWidth: .infinity)
-            }
-            .modifier(ChartViewStyle())
-        }
-#endif
-    }
-    
-    private func availableMLModelsToolbarItem() -> some ToolbarContent {
-#if os(macOS)
-        ToolbarItem(placement: .confirmationAction) {
-            NavigationLink {
-                MLModelListView()
-                    .environmentObject(appModel)
-            } label: {
-                Text("ML Models")
-            }
-        }
-#else
-        ToolbarItem(placement: .confirmationAction) {
-            NavigationLink {
-                MLModelListView()
-                    .environmentObject(appModel)
-            } label: {
-                Text("ML Models")
-            }
-        }
-#endif
     }
 }
 
-struct DebugModeView_Previews: PreviewProvider {
-    static var previews: some View {
-        DebugModeView()
-            .environmentObject(AppModel())
+private struct PredictionChart: View {
+    let probabilities: [String: Double]
+    let isVertical: Bool
+
+    private var data: [(label: String, probability: Double)] {
+        probabilities.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
     }
+
+    var body: some View {
+        ScrollView(isVertical ? .horizontal : .vertical) {
+            Chart(data, id: \.label) { item in
+                if isVertical {
+                    BarMark(x: .value("Category", item.label), y: .value("Probability", item.probability))
+                } else {
+                    BarMark(x: .value("Probability", item.probability), y: .value("Category", item.label))
+                }
+            }
+            .confidenceScale(isVertical: isVertical)
+            .animation(.easeIn, value: probabilities)
+            .foregroundStyle(Color.accentColor)
+            .modifier(ChartViewStyle())
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func confidenceScale(isVertical: Bool) -> some View {
+        if isVertical {
+            chartYScale(domain: 0...1).chartYAxisLabel("Confidence")
+        } else {
+            chartXScale(domain: 0...1).chartXAxisLabel("Confidence")
+        }
+    }
+}
+
+#Preview {
+    DebugModeView()
+        .environment(AppModel())
 }
